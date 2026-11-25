@@ -145,26 +145,30 @@ if [[ $result == *"False"* || $force_backup == "True" ]]; then
         for ((i=PREFS_NUM_DAYS-1; i>0; i--)); do
             current_day=$((i - 1))
             # Skip files not yet on the remote (e.g. new server with no prior backups)
-            if [[ -n "$(rclone lsf "${CONSTANTS_RCLONE_REMOTE}:" --files-only --include "minecraft_day${current_day}.tar.gz" 2>/dev/null)" ]]; then
-                rclone moveto "${CONSTANTS_RCLONE_REMOTE}:minecraft_day${current_day}.tar.gz" "${CONSTANTS_RCLONE_REMOTE}:minecraft_day${i}.tar.gz"
+            if ! remote_file=$(sudo -u mcserver rclone lsf "${CONSTANTS_RCLONE_REMOTE}:" --files-only --include "minecraft_day${current_day}.tar.gz"); then
+                echo "Failed to list rclone remote ${CONSTANTS_RCLONE_REMOTE}:; remote backup not completed." >&2
+                exit 1
+            fi
+            if [[ -n "$remote_file" ]]; then
+                sudo -u mcserver rclone moveto "${CONSTANTS_RCLONE_REMOTE}:minecraft_day${current_day}.tar.gz" "${CONSTANTS_RCLONE_REMOTE}:minecraft_day${i}.tar.gz" || exit 1
             fi
         done
         # Copy the new backup to the rclone remote
-        rclone copy "${CONSTANTS_BACKUP_PATH}/minecraft_day0.tar.gz" "${CONSTANTS_RCLONE_REMOTE}:"
+        sudo -u mcserver rclone copy "${CONSTANTS_BACKUP_PATH}/minecraft_day0.tar.gz" "${CONSTANTS_RCLONE_REMOTE}:" || exit 1
         if [ -f "${CONSTANTS_BACKUP_PATH}/backup_log.txt" ]; then
-            rclone copy "${CONSTANTS_BACKUP_PATH}/backup_log.txt" "${CONSTANTS_RCLONE_REMOTE}:"
+            sudo -u mcserver rclone copy "${CONSTANTS_BACKUP_PATH}/backup_log.txt" "${CONSTANTS_RCLONE_REMOTE}:" || exit 1
         fi
         # Unip the most recent log archive and copy it and latest.log to the rclone remote
         last_file=$(ls -t *.log.gz | head -1)
         cp "${last_file}" "${CONSTANTS_TEMP_LOG_PATH}/"
         cp latest.log "${CONSTANTS_TEMP_LOG_PATH}/latest_log.txt"
-        cd "${CONSTANTS_TEMP_LOG_PATH}"
+        cd "${CONSTANTS_TEMP_LOG_PATH}" || exit 1
         gunzip -f "${last_file}"
-        unzipped_file=$(ls -t *.log | head -1)
+        unzipped_file="${last_file%.gz}"
         # Insert the filename at the beginning of the text file
         sed -i "1i${last_file}" "${unzipped_file}" 
-        sudo -u mcserver rclone moveto "${CONSTANTS_TEMP_LOG_PATH}/${unzipped_file}" "${CONSTANTS_RCLONE_REMOTE}:most_recent_log_archive.txt"
-        sudo -u mcserver rclone moveto "${CONSTANTS_TEMP_LOG_PATH}/latest_log.txt" "${CONSTANTS_RCLONE_REMOTE}:latest_log.txt"
+        sudo -u mcserver rclone moveto "${CONSTANTS_TEMP_LOG_PATH}/${unzipped_file}" "${CONSTANTS_RCLONE_REMOTE}:most_recent_log_archive.txt" || exit 1
+        sudo -u mcserver rclone moveto "${CONSTANTS_TEMP_LOG_PATH}/latest_log.txt" "${CONSTANTS_RCLONE_REMOTE}:latest_log.txt" || exit 1
         cd "$CONSTANTS_LOG_PATH" || exit 1
         # rm $(ls -t 20*.log | head -1)
     fi

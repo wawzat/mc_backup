@@ -45,14 +45,13 @@ format_duration_hhmmss() {
 event_file=$(mktemp)
 seq_num=0
 
-# Compress the latest.log file
-gzip -c latest.log > latest.log.gz
-
 # Find and sort the .gz files
 log_files=$(find . -name '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]-*.log.gz' | sort)
 
-# Loop through each YYYY-MM-DD-X.log.gz file and latest.log.gz
-for file in $log_files latest.log.gz; do
+# Loop through each YYYY-MM-DD-X.log.gz file and latest.log directly
+for file in $log_files latest.log; do
+    [[ -f "$file" ]] || continue
+
     # Extract the date from the filename so both old and new log timestamp formats are supported
     file_date=$(echo "$file" | grep -oE '[0-9]{4}-[0-9]{2}-[0-9]{2}')
     if [[ -z "$file_date" ]]; then
@@ -80,11 +79,8 @@ for file in $log_files latest.log.gz; do
             seq_num=$(( seq_num + 1 ))
             echo "$epoch_time|$seq_num|$name|left|$datetime" >> "$event_file"
         fi
-    done < <(zcat "$file" | grep -E '[[:alnum:]_]+ (joined|left) the game')
+    done < <(zcat -f "$file" | grep -E '[[:alnum:]_]+ (joined|left) the game')
 done
-
-# Delete the compressed copy of latest.log
-rm latest.log.gz
 
 # Process normalized events in chronological order per player
 while IFS='|' read -r epoch_time _ name event_type datetime; do

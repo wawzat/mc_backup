@@ -1,0 +1,3 @@
+* text=auto
+*.sh text eol=lf
+extract_player_names text eol=lf

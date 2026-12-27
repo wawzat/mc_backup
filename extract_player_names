@@ -66,7 +66,8 @@ gawk_output=$(
         next
     }
 
-    !/ (joined|left) the game/ { next }
+    # Fast-skip lines that are neither player join/leave events nor server startup lines
+    !(/ (joined|left) the game/ || /Starting minecraft server/) { next }
 
     {
         if (match($0, /^\[([0-9]{2}):([0-9]{2}):([0-9]{2})\]/, t)) {
@@ -77,11 +78,15 @@ gawk_output=$(
             next
         }
 
-        if (match($0, /([[:alnum:]_]+) (joined|left) the game/, ev)) {
+        ep = mktime(yr " " mo " " dy " " hr " " mn " " sc)
+        dt = file_date " " hr ":" mn ":" sc
+
+        if (/Starting minecraft server/) {
             seq++
-            ep = mktime(yr " " mo " " dy " " hr " " mn " " sc)
-            dt = file_date " " hr ":" mn ":" sc
-            # Zero-pad epoch and sequence number for exact lexicographical sorting
+            key = sprintf("%012d|%09d", ep, seq)
+            events[key] = ep "|__SERVER__|restart|" dt
+        } else if (match($0, /([[:alnum:]_]+) (joined|left) the game/, ev)) {
+            seq++
             key = sprintf("%012d|%09d", ep, seq)
             events[key] = ep "|" ev[1] "|" ev[2] "|" dt
         }
@@ -96,6 +101,12 @@ gawk_output=$(
             name   = parts[2]
             action = parts[3]
             dt     = parts[4]
+
+            # Discard any unclosed join sessions when the server boots
+            if (action == "restart") {
+                delete open_join
+                continue
+            }
 
             if (!(name in first_ep) || ep < first_ep[name]) {
                 first_ep[name] = ep

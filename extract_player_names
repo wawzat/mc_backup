@@ -22,33 +22,34 @@ function parse_yaml {
 
 eval $(parse_yaml /home/mcserver/minecraft/mc_backup/config.yml)
 
+# Set up persistent cache directory for immutable .log.gz archives
+CACHE_DIR="/home/mcserver/minecraft/mc_backup/cache"
+mkdir -p "$CACHE_DIR"
+PROCESSED_LIST="$CACHE_DIR/processed_gz.list"
+EVENTS_CACHE="$CACHE_DIR/archived_events.cache"
+touch "$PROCESSED_LIST" "$EVENTS_CACHE"
+
 # Change the directory to the log folder
 cd "$CONSTANTS_LOG_PATH" || exit 1
 
-# Find and sort the .gz files, then append latest.log if it exists
-mapfile -t files_to_parse < <(find . -maxdepth 1 -name '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]-*.log.gz' | sort)
-[[ -f "latest.log" ]] && files_to_parse+=("latest.log")
+# Find all rotated .gz files and identify only those not yet in the cache
+mapfile -t all_gz_files < <(find . -maxdepth 1 -name '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]-*.log.gz' -printf '%f\n' | sort)
 
-if (( ${#files_to_parse[@]} == 0 )); then
-    echo "No log files found."
-    exit 0
-fi
+declare -A seen_gz
+while IFS= read -r cached_file; do
+    [[ -n "$cached_file" ]] && seen_gz["$cached_file"]=1
+done < "$PROCESSED_LIST"
 
-# Parse logs, sort events chronologically, and compute all player stats in a single gawk run
-gawk_output=$(
-    {
-        for f in "${files_to_parse[@]}"; do
-            printf "===FILE:%s===\n" "$f"
-            zcat -f "$f"
-        done
-    } | gawk -v fallback_date="$(date +%Y-%m-%d)" -v min_plays="${PREFS_MINIMUM_PLAYS:-1}" '
-    function format_hhmmss(sec,    h, m, s) {
-        h = int(sec / 3600)
-        m = int((sec % 3600) / 60)
-        s = sec % 60
-        return sprintf("%02d:%02d:%02d", h, m, s)
-    }
+new_gz_files=()
+for f in "${all_gz_files[@]}"; do
+    if [[ -z "${seen_gz[$f]}" ]]; then
+        new_gz_files+=("$f")
+    fi
+done
 
+# Reusable gawk parser that converts raw log lines into normalized event records
+parse_logs_to_events() {
+    gawk -v fallback_date="$(date +%Y-%m-%d)" '
     BEGIN {
         seq = 0
         file_date = fallback_date
@@ -66,7 +67,6 @@ gawk_output=$(
         next
     }
 
-    # Fast-skip lines that are neither player join/leave events nor server startup lines
     !(/ (joined|left) the game/ || /Starting minecraft server/) { next }
 
     {
@@ -83,13 +83,47 @@ gawk_output=$(
 
         if (/Starting minecraft server/) {
             seq++
-            key = sprintf("%012d|%09d", ep, seq)
-            events[key] = ep "|__SERVER__|restart|" dt
+            printf "%012d|%09d|__SERVER__|restart|%s\n", ep, seq, dt
         } else if (match($0, /([[:alnum:]_]+) (joined|left) the game/, ev)) {
             seq++
-            key = sprintf("%012d|%09d", ep, seq)
-            events[key] = ep "|" ev[1] "|" ev[2] "|" dt
+            printf "%012d|%09d|%s|%s|%s\n", ep, seq, ev[1], ev[2], dt
         }
+    }
+    '
+}
+
+# Parse any newly rotated .gz files and append their events to the persistent cache
+if (( ${#new_gz_files[@]} > 0 )); then
+    {
+        for f in "${new_gz_files[@]}"; do
+            printf "===FILE:%s===\n" "$f"
+            zcat -f "$f"
+        done
+    } | parse_logs_to_events >> "$EVENTS_CACHE"
+
+    printf "%s\n" "${new_gz_files[@]}" >> "$PROCESSED_LIST"
+fi
+
+# Combine cached .gz events with freshly parsed latest.log events, then compute stats
+gawk_output=$(
+    {
+        cat "$EVENTS_CACHE"
+        if [[ -f "latest.log" ]]; then
+            printf "===FILE:latest.log===\n"
+            cat "latest.log"
+        fi | parse_logs_to_events
+    } | gawk -v min_plays="${PREFS_MINIMUM_PLAYS:-1}" '
+    function format_hhmmss(sec,    h, m, s) {
+        h = int(sec / 3600)
+        m = int((sec % 3600) / 60)
+        s = sec % 60
+        return sprintf("%02d:%02d:%02d", h, m, s)
+    }
+
+    {
+        # Store raw normalized line indexed by zero-padded epoch|seq for chronological sort
+        key = $1 "|" $2
+        events[key] = $0
     }
 
     END {
@@ -98,9 +132,9 @@ gawk_output=$(
         for (i = 1; i <= n; i++) {
             split(events[sorted_keys[i]], parts, "|")
             ep     = parts[1] + 0
-            name   = parts[2]
-            action = parts[3]
-            dt     = parts[4]
+            name   = parts[3]
+            action = parts[4]
+            dt     = parts[5]
 
             # Discard any unclosed join sessions when the server boots
             if (action == "restart") {

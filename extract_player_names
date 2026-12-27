@@ -1,5 +1,26 @@
 #!/bin/bash
 
+# Parse command-line arguments
+REBUILD_CACHE=false
+while [[ $# -gt 0 ]]; do
+    case "$1" in
+        --rebuild-cache)
+            REBUILD_CACHE=true
+            shift
+            ;;
+        -h|--help)
+            echo "Usage: $(basename "$0") [--rebuild-cache] [-h|--help]"
+            echo "  --rebuild-cache   Clear cached .log.gz events and re-parse all logs"
+            exit 0
+            ;;
+        *)
+            echo "Unknown option: $1" >&2
+            echo "Usage: $(basename "$0") [--rebuild-cache] [-h|--help]" >&2
+            exit 1
+            ;;
+    esac
+done
+
 # Load the config.yml file
 # parse_yaml function code credit Stefan Farestam: https://stackoverflow.com
 function parse_yaml {
@@ -24,9 +45,14 @@ eval $(parse_yaml /home/mcserver/minecraft/mc_backup/config.yml)
 
 # Set up per-user cache directory for immutable .log.gz archives
 CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/mc_player_stats"
-mkdir -p "$CACHE_DIR"
 PROCESSED_LIST="$CACHE_DIR/processed_gz.list"
 EVENTS_CACHE="$CACHE_DIR/archived_events.cache"
+
+if [[ "$REBUILD_CACHE" == true ]]; then
+    rm -f "$PROCESSED_LIST" "$EVENTS_CACHE"
+fi
+
+mkdir -p "$CACHE_DIR"
 touch "$PROCESSED_LIST" "$EVENTS_CACHE"
 
 # Change the directory to the log folder

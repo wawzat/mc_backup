@@ -43,44 +43,64 @@ format_duration_hhmmss() {
 }
 
 event_file=$(mktemp)
-seq_num=0
 
 # Find and sort the .gz files
-log_files=$(find . -name '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]-*.log.gz' | sort)
+mapfile -t files_to_parse < <(find . -maxdepth 1 -name '[0-9][0-9][0-9][0-9]-[0-9][0-9]-[0-9][0-9]-*.log.gz' | sort)
+[[ -f "latest.log" ]] && files_to_parse+=("latest.log")
 
-# Loop through each YYYY-MM-DD-X.log.gz file and latest.log directly
-for file in $log_files latest.log; do
-    [[ -f "$file" ]] || continue
+if (( ${#files_to_parse[@]} > 0 )); then
+    {
+        for f in "${files_to_parse[@]}"; do
+            printf "===FILE:%s===\n" "$f"
+            zcat -f "$f"
+        done
+    } | gawk -v fallback_date="$(date +%Y-%m-%d)" '
+    BEGIN {
+        seq_num = 0
+        file_date = fallback_date
+    }
 
-    # Extract the date from the filename so both old and new log timestamp formats are supported
-    file_date=$(echo "$file" | grep -oE '[0-9]{4}-[0-9]{2}-[0-9]{2}')
-    if [[ -z "$file_date" ]]; then
-        file_date=$(date +"%Y-%m-%d")
-    fi
+    # Update current date whenever a new file boundary marker is read
+    /^===FILE:/ {
+        if (match($0, /([0-9]{4})-([0-9]{2})-([0-9]{2})/, d)) {
+            file_date = d[1] "-" d[2] "-" d[3]
+            yr = d[1]; mo = d[2]; dy = d[3]
+        } else {
+            file_date = fallback_date
+            split(fallback_date, d, "-")
+            yr = d[1]; mo = d[2]; dy = d[3]
+        }
+        next
+    }
 
-    while read -r line; do
-        if [[ $line =~ ^\[([0-9]{2}:[0-9]{2}:[0-9]{2})\] ]]; then
-            time=${BASH_REMATCH[1]}
-        elif [[ $line =~ ^\[([0-9]{2}[A-Za-z]{3}[0-9]{4}\ [0-9]{2}:[0-9]{2}:[0-9]{2}\.[0-9]{3})\] ]]; then
-            time=${BASH_REMATCH[1]:10:8}
-        else
-            continue
-        fi
+    # Fast-skip lines that do not contain a join or leave event
+    !/ (joined|left) the game/ { next }
 
-        datetime="$file_date $time"
-        epoch_time=$(date -d "$datetime" "+%s")
+    {
+        # Extract HH:MM:SS from either [HH:MM:SS] or [DDMonYYYY HH:MM:SS.mmm]
+        if (match($0, /^\[([0-9]{2}):([0-9]{2}):([0-9]{2})\]/, t)) {
+            hr = t[1]; mn = t[2]; sc = t[3]
+        } else if (match($0, /^\[[0-9]{2}[A-Za-z]{3}[0-9]{4} ([0-9]{2}):([0-9]{2}):([0-9]{2})\.[0-9]{3}\]/, t)) {
+            hr = t[1]; mn = t[2]; sc = t[3]
+        } else {
+            next
+        }
 
-        if [[ $line =~ [[:alnum:]_]+\ joined\ the\ game ]]; then
-            name=$(echo "$line" | grep -oE '[[:alnum:]_]+ joined the game' | awk '{print $1}')
-            seq_num=$(( seq_num + 1 ))
-            echo "$epoch_time|$seq_num|$name|joined|$datetime" >> "$event_file"
-        elif [[ $line =~ [[:alnum:]_]+\ left\ the\ game ]]; then
-            name=$(echo "$line" | grep -oE '[[:alnum:]_]+ left the game' | awk '{print $1}')
-            seq_num=$(( seq_num + 1 ))
-            echo "$epoch_time|$seq_num|$name|left|$datetime" >> "$event_file"
-        fi
-    done < <(zcat -f "$file" | grep -E '[[:alnum:]_]+ (joined|left) the game')
-done
+        # Extract player name and action
+        if (match($0, /([[:alnum:]_]+) (joined|left) the game/, ev)) {
+            name   = ev[1]
+            action = ev[2]
+            seq_num++
+
+            # Convert YYYY MM DD HH MM SS directly to epoch seconds in local timezone
+            epoch_time = mktime(yr " " mo " " dy " " hr " " mn " " sc)
+            datetime   = file_date " " hr ":" mn ":" sc
+
+            printf "%d|%d|%s|%s|%s\n", epoch_time, seq_num, name, action, datetime
+        }
+    }
+    ' > "$event_file"
+fi
 
 # Process normalized events in chronological order per player
 while IFS='|' read -r epoch_time _ name event_type datetime; do

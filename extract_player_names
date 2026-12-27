@@ -22,8 +22,8 @@ function parse_yaml {
 
 eval $(parse_yaml /home/mcserver/minecraft/mc_backup/config.yml)
 
-# Set up persistent cache directory for immutable .log.gz archives
-CACHE_DIR="/home/mcserver/minecraft/mc_backup/cache"
+# Set up per-user cache directory for immutable .log.gz archives
+CACHE_DIR="${XDG_CACHE_HOME:-$HOME/.cache}/mc_player_stats"
 mkdir -p "$CACHE_DIR"
 PROCESSED_LIST="$CACHE_DIR/processed_gz.list"
 EVENTS_CACHE="$CACHE_DIR/archived_events.cache"
@@ -121,8 +121,8 @@ gawk_output=$(
     }
 
     {
-        # Store raw normalized line indexed by zero-padded epoch|seq for chronological sort
-        key = $1 "|" $2
+        # Collision-proof key across cached runs and latest.log
+        key = $1 "|" $2 "|" $3 "|" $4
         events[key] = $0
     }
 

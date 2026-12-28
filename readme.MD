@@ -41,12 +41,3 @@
 
 - This is an intermediate script that was used to test code that was used in backup_mc_daily.
   
-  
-# extract_player_names
-  
-## Bash script that extracts the names of all players from the logs along with the number of times they've joined, total play time, first and last time seen.
-  
-### Notes:
-  
-- This is an intermediate script that was used to test code that was used in backup_mc_daily.  
-  
